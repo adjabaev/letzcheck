@@ -4061,6 +4061,16 @@ fn ech_du_without_form(analysis: &Analysis, index: usize, full: &str) -> bool {
         })
 }
 
+/// Whether the n-rule drops a final n before the word after this one (same exceptions as fit_n).
+fn n_dropped_after(analysis: &Analysis, index: usize) -> bool {
+    if !analysis.next_is_adjacent(index) {
+        return false;
+    }
+    let next = &analysis.words[index + 1];
+    keeps_n_before(analysis.dictionary, next, &initial(&next.normalized)) == Some(false)
+        && !is_s_function_word(&next.normalized.to_lowercase())
+}
+
 /// A form proposed as a fix, with the n-rule applied to it: "Ech hutt gëschter" becomes "Ech
 /// hu gëschter" in one step, not "hunn" and then a second remark for the n; "zwou Kopie
 /// gemaach" becomes "zwou Kopië gemaach".
@@ -4403,6 +4413,15 @@ fn check_number_plural(
         .unwrap_or("");
     // adjectival nouns (Deputéierten / Deputéiert) look singular but are not
     if plural.is_empty() || plural.contains(' ') || noun_form.starts_with(plural) {
+        return;
+    }
+    // "3 Guide vum LCTO": the plural Guiden with its n dropped by the n-rule (ZLS 6).
+    // "zwou Kopie gemaach" stays wrong: Kopien loses its n as Kopië (ZLS 2.2.5).
+    let dropped = match dictionary.n_dropped.get(plural) {
+        Some(&short) => Some(short),
+        None => plural.strip_suffix('n'),
+    };
+    if dropped == Some(noun_form) && n_dropped_after(analysis, noun_index) {
         return;
     }
     issues.push(Issue::new(
