@@ -159,6 +159,20 @@ number(wi) -> out                    the value of word wi when it is a number in
   the UTF-16 offset where the fix stops when it spans more than the word (`zu dem` → `zum`). An empty
   fix means "delete the word".
 - `s`: words, words known to the LOD, A1 words, A2 words, then the `err`, `warn` and `info` counts.
+- `g`: groups of words that go together, as `[first word, last word, kind, …]`. Kind `n`, a number
+  written in words, even in several words, then its value in digits and its spelling:
+  `[2,5,"n","1.719.284","eng Millioun siwenhonnertnonzéngdausendzweehonnertvéieranuechtzeg"]` for
+  *Et sinn eng Millioun siwenhonnertnonzéngdausend zweehonnertvéieranuechtzeg* (below a million in one
+  word, ZLS 8.6). Kind `a`, a noun phrase, then the noun's word index and its gender in the LOD
+  (`M`, `F`, `N`, or `P` for a plural): `[3,6,"a","6","M"]` for *Mir ginn an en italieenesche
+  gastronomesche Restaurant*.
+- `d`: the numbers in digits, as `[token index, value, written out, as a year]`:
+  `[4,"1.719.284","eng Millioun siwenhonnertnonzéngdausendzweehonnertvéieranachtzeg",""]` for *Dat
+  kascht 1.719.284 Euro*, `[4,"1815","dausendaachthonnertfofzéng","uechtzénghonnertfofzéng"]` for
+  *Hien ass 1815 gebuer*. The last word follows the
+  n-rule before the next word (*siwe Leit*, *siwen Hënn*). Not for ordinals (*den 1. Abrëll*),
+  decimals, numbers starting with 0, nor a count ending in 1 before Milliounen (*sechshonnerteen*),
+  whose n the official spelling does not settle.
 
 ### Remarks
 
