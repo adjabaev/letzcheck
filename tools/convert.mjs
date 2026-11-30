@@ -59,7 +59,7 @@ for (const l of P) {
 }
 const C = Object.entries(d.c).map(([k, v]) => {
   if (!/^(0|[1-9]\d*)$/.test(k) || !d.e[+k]) fail('conjugation key ' + k);
-  if (!Array.isArray(v) || v.length !== 8) fail('conjugation ' + k + ' is not 8 fields');
+  if (!Array.isArray(v) || v.length !== 9) fail('conjugation ' + k + ' is not 9 fields');
   return k + '\t' + v.map((x) => clean(x, 'conjugation ' + k)).join('\t');
 });
 

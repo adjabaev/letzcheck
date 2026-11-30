@@ -165,7 +165,11 @@ number(wi) -> out                    the value of word wi when it is a number in
   *Et sinn eng Millioun siwenhonnertnonzéngdausend zweehonnertvéieranuechtzeg* (below a million in one
   word, ZLS 8.6). Kind `a`, a noun phrase, then the noun's word index and its gender in the LOD
   (`M`, `F`, `N`, or `P` for a plural): `[3,6,"a","6","M"]` for *Mir ginn an en italieenesche
-  gastronomesche Restaurant*.
+  gastronomesche Restaurant*. Kind `v`, a separable verb split in its clause: only the verb and its
+  particle at the end of the clause go together, not the words between; then the verb's lemma and
+  `""`: `[0,5,"v","ofbéien",""]` for *Béien da liicht no lénks of.* Only where the LOD conjugates the
+  verb so, in the present, the simple past, the conditional or the imperative (*béien of*, *koum
+  eran*, *béi of!*). `describe()` on either word gives that verb's entry first.
 - `d`: the numbers in digits, as `[token index, value, written out, as a year]`:
   `[4,"1.719.284","eng Millioun siwenhonnertnonzéngdausendzweehonnertvéieranachtzeg",""]` for *Dat
   kascht 1.719.284 Euro*, `[4,"1815","dausendaachthonnertfofzéng","uechtzénghonnertfofzéng"]` for

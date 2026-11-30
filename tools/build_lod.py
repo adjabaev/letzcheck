@@ -40,7 +40,8 @@ for ev, el in ET.iterparse(D + "tab/new_lod-tab.xml"):
     def tense(path): return [clean(el.findtext(f"{path}/p{i}")) for i in range(1, 7)]
     verbs[el.get("id")] = dict(inf=clean(el.findtext("infinitive")), pp=clean(el.findtext("pastParticiple")),
         aux=clean(el.findtext("auxiliaryVerb")), pres=tense("indicative/present"),
-        past=tense("indicative/pastSimple"), cond=tense("conditional/presentSimple"))
+        past=tense("indicative/pastSimple"), cond=tense("conditional/presentSimple"),
+        imp=tense("imperative/present"))
     el.clear()
 
 # How a word starts to the ear, from its IPA, where the spelling misleads: the n-rule (Eifeler
@@ -125,7 +126,11 @@ for vid, v in verbs.items():
     for f in espell[i] - finite: wild.add(f)
     for f in re.split(r" / | ", v["inf"] + " " + v["pp"]):
         if f: wild.add(f)
-    vout[i] = [v["aux"], v["pp"]] + v["pres"]
+    # The other forms in two words, verb then particle, of a separable verb ("koum eran", "béi of"):
+    # simple past, conditional, imperative. The present is in its own six cells.
+    split = sorted({alt.rstrip("!").strip() for tns in (v["past"], v["cond"], v["imp"]) for cell in tns
+                    for alt in cell.split(" / ") if " " in alt.strip()})
+    vout[i] = [v["aux"], v["pp"]] + v["pres"] + ["|".join(split)]
 for f, fulls in nfull.items():
     for full in fulls:
         if full in mask: mask[f] |= mask[full]
