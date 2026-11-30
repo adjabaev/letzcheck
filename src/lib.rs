@@ -3970,6 +3970,423 @@ fn check_letter_abbreviations(analysis: &Analysis, issues: &mut Vec<Issue>) {
     }
 }
 
+// ---------- numbers: from digits to words ----------
+// The other way round from `read_number`: a number in digits written out the way the reader
+// above reads it back, with the pieces of the tables above. A 1 ends a number as "eent" (ZLS
+// 8.6: "vun eent bis eelef"; the LOD: "honnerteent") and is "een" before "a"/"an" + ten
+// ("eenanzwanzeg"); 100 and 1,000 are "honnert" and "dausend" ("honnertdausend").
+
+/// 1 to 99. `last`: the number ends here, so a 1 is "eent".
+fn spell_below_hundred(value: u64, last: bool) -> String {
+    let unit = |v: u64| NUMBER_UNITS.iter().find(|p| p.1 == v).map_or("", |p| p.0);
+    let ten = |v: u64| NUMBER_TENS.iter().find(|p| p.1 == v).map_or("", |p| p.0);
+    match value {
+        1 if last => "eent".to_string(),
+        1..=9 => unit(value).to_string(),
+        10..=19 => NUMBER_TEENS[(value - 10) as usize].0.to_string(),
+        _ if value.is_multiple_of(10) => ten(value).to_string(),
+        _ => {
+            let tens = ten(value / 10 * 10);
+            // ZLS 6.1: the n of "an" stays before d, z and a vowel ("eenanzwanzeg",
+            // "dräihonnertsechsasechzeg").
+            let link = if number_keeps_n(tens) { "an" } else { "a" };
+            format!("{}{link}{tens}", unit(value % 10))
+        }
+    }
+}
+
+/// 1 to 999.
+fn spell_below_thousand(value: u64, last: bool) -> String {
+    let (hundreds, rest) = (value / 100, value % 100);
+    let mut out = match hundreds {
+        0 => String::new(),
+        1 => "honnert".to_string(),
+        _ => format!("{}honnert", spell_below_hundred(hundreds, false)),
+    };
+    if rest > 0 {
+        out.push_str(&spell_below_hundred(rest, last));
+    }
+    out
+}
+
+/// 1 to 999,999, in one word.
+fn spell_below_million(value: u64, last: bool) -> String {
+    let (thousands, rest) = (value / 1000, value % 1000);
+    let mut out = match thousands {
+        0 => String::new(),
+        1 => "dausend".to_string(),
+        _ => format!("{}dausend", spell_below_thousand(thousands, false)),
+    };
+    if rest > 0 {
+        out.push_str(&spell_below_thousand(rest, last));
+    }
+    out
+}
+
+/// A number written out in several words ("eng Millioun siwenhonnertnonzéngdausend
+/// zweehonnertvéieranuechtzeg"), read part by part: the count before Millioun / Milliard may be
+/// "zwou" (feminine) or end in "siwe" (n-rule before M), and the words between the nouns form
+/// one number below a million, even when written apart. Returns the value and the right spelling.
+fn read_spelled(words: &[&str]) -> Option<NumberReading> {
+    let mut value = 0u64;
+    let mut parts: Vec<String> = Vec::new();
+    let mut pending = String::new();
+    // the largest noun still allowed: billions, then millions
+    let mut scale = 3;
+    for word in words {
+        let folded = fold_number(word);
+        let noun = if folded.starts_with("milliard") {
+            Some((2, 1_000_000_000, "Milliard", "Milliarden"))
+        } else if folded.starts_with("millioun") {
+            Some((1, 1_000_000, "Millioun", "Milliounen"))
+        } else {
+            None
+        };
+        let Some((level, factor, singular, plural)) = noun else {
+            pending.push_str(&folded);
+            continue;
+        };
+        if level >= scale || !matches!(folded.trim_start_matches(&singular.to_lowercase()), "" | "en" | "e") {
+            return None;
+        }
+        scale = level;
+        let count_text = match pending.as_str() {
+            "zwou" => "zwee".to_string(),
+            text if text.ends_with("siwe") => format!("{text}n"),
+            text => text.to_string(),
+        };
+        let count = number_count(&count_text)?;
+        value += count.value * factor;
+        parts.extend(count_and_noun(&count, singular, plural));
+        pending.clear();
+    }
+    if !pending.is_empty() {
+        let rest = number_below_million(&pending)?;
+        value += rest.value;
+        parts.push(rest.spelling);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    for i in 0..parts.len() - 1 {
+        if parts[i].ends_with("en") && !number_keeps_n(&parts[i + 1]) {
+            parts[i].pop();
+        }
+    }
+    Some(NumberReading {
+        value,
+        spelling: parts.join(" "),
+    })
+}
+
+/// A number below a thousand billion written out: "eng Millioun siwenhonnertnonzéngdausend…",
+/// read back by `read_number` to the same value and spelling, or None.
+fn spell_number(value: u64) -> Option<String> {
+    if value == 0 {
+        return Some("null".to_string());
+    }
+    if value >= 1_000_000_000_000 {
+        return None;
+    }
+    let (billions, millions, rest) = (
+        value / 1_000_000_000,
+        value / 1_000_000 % 1000,
+        value % 1_000_000,
+    );
+    let count = |v: u64| NumberReading {
+        value: v,
+        spelling: spell_below_thousand(v, false),
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if billions > 0 {
+        parts.extend(count_and_noun(&count(billions), "Milliard", "Milliarden"));
+    }
+    if millions > 0 {
+        parts.extend(count_and_noun(&count(millions), "Millioun", "Milliounen"));
+    }
+    if rest > 0 {
+        parts.push(spell_below_million(rest, true));
+    }
+    for i in 0..parts.len() - 1 {
+        if parts[i].ends_with("en") && !number_keeps_n(&parts[i + 1]) {
+            parts[i].pop();
+        }
+    }
+    let spelling = parts.join(" ");
+    let back = read_spelled(&spelling.split(' ').collect::<Vec<_>>())?;
+    (back.value == value && back.spelling == spelling).then_some(spelling)
+}
+
+/// A year from 1100 to 1999 said in hundreds: "uechtzénghonnertfofzéng" (1815).
+fn spell_year(value: u64) -> Option<String> {
+    if !(1100..2000).contains(&value) {
+        return None;
+    }
+    let mut out = format!("{}honnert", spell_below_hundred(value / 100, false));
+    if !value.is_multiple_of(100) {
+        out.push_str(&spell_below_hundred(value % 100, true));
+    }
+    let back = read_number(&out)?;
+    (back.value == value).then_some(out)
+}
+
+/// The n-rule on the last word of a number written out, before the word that follows it:
+/// "siwe Leit", "zwou Milliounen Euro" but "siwen Hënn".
+fn fit_number_end(spelling: &mut String, next: Option<&str>) {
+    if let Some(next) = next {
+        if spelling.ends_with("en") && !number_keeps_n(next) {
+            spelling.pop();
+        }
+    }
+}
+
+/// "1.719.284" or "1719284" as a whole number, or None ("3,5", "0661", groups not of three).
+fn digits_value(text: &str) -> Option<u64> {
+    let groups: Vec<&str> = text.split('.').collect();
+    let well_grouped = groups.len() == 1
+        || (!groups[0].is_empty() && groups[0].len() <= 3 && groups[1..].iter().all(|g| g.len() == 3));
+    if !well_grouped || (text.len() > 1 && text.starts_with('0')) {
+        return None;
+    }
+    let digits: String = groups.concat();
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// A value in digits, in groups of three with a point from 10,000 on (ZLS 10.5.2: a space, a
+/// point or nothing): "1.719.284", "1815".
+fn group_digits(value: u64) -> String {
+    let plain = value.to_string();
+    if value < 10_000 {
+        return plain;
+    }
+    let mut out = String::new();
+    for (i, c) in plain.chars().enumerate() {
+        if i > 0 && (plain.len() - i).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+// ---------- links between words ----------
+// Words that go together, for the page to show as one: a number written in several words ("eng
+// Millioun siwenhonnertnonzéngdausend zweehonnertvéieranuechtzeg"), with its value, and a noun
+// with its determiner and adjectives ("en italieenesche gastronomesche Restaurant"), with the
+// noun's gender. And for each number in digits, how it is written out.
+
+/// A word that may be part of a number in words: a number, "eng" / "zwou", or Millioun(en) /
+/// Milliard(en). `pieces`: the pieces of the number tables, folded.
+fn number_part(dictionary: &Dictionary, word: &Word, pieces: &[String]) -> bool {
+    if matches!(word.status, Status::Number | Status::NumberToFix)
+        || dictionary
+            .entry_indices(word.record)
+            .iter()
+            .any(|&i| dictionary.entries[i].part_of_speech == "NB")
+    {
+        return true;
+    }
+    let folded = fold_number(&word.text);
+    matches!(folded.as_str(), "eng" | "zwou" | "honnert" | "dausend")
+        || folded.starts_with("millioun")
+        || folded.starts_with("milliard")
+        || pieces.contains(&folded)
+        // a count in 7 before Milliounen: "honnertsiwe Milliounen"
+        || (folded.ends_with("siwe") && read_number(&format!("{folded}n")).is_some())
+}
+
+/// Determiners that open a noun phrase.
+const PHRASE_DETERMINERS: [&str; 53] = [
+    "de", "den", "d'", "dat", "déi", "der", "dem", "e", "en", "eng", "engem", "enger", "kee",
+    "keen", "keng", "kengem", "kenger", "mäi", "mäin", "meng", "mengem", "menger", "däi", "däin",
+    "deng", "dengem", "denger", "säi", "säin", "seng", "sengem", "senger", "hir", "hire", "hiren",
+    "hirem", "hirer", "eis", "eise", "eisen", "eisem", "eiser", "är", "äre", "ären", "ärem",
+    "ärer", "dës", "dëse", "dësen", "dëst", "dësem", "dëser",
+];
+
+/// The links of the text, as JSON: "g" (groups of words) and "d" (numbers in digits).
+fn links_json(analysis: &Analysis, tokens: &[Token]) -> String {
+    let words = analysis.words;
+    let dictionary = analysis.dictionary;
+    let mut out = String::from(",\"g\":[");
+    let mut first_group = true;
+    let mut group = |out: &mut String, first: usize, last: usize, kind: &str, a: &str, b: &str| {
+        if !std::mem::take(&mut first_group) {
+            out.push(',');
+        }
+        out.push('[');
+        push_number(out, first);
+        out.push(',');
+        push_number(out, last);
+        for text in [kind, a, b] {
+            out.push(',');
+            push_json_string(out, text);
+        }
+        out.push(']');
+    };
+    let next_text = |last: usize| {
+        (analysis.next_is_adjacent(last)).then(|| words[last + 1].text.as_str())
+    };
+
+    // Numbers in words, the longest run that reads as one number.
+    let pieces: Vec<String> = NUMBER_UNITS
+        .iter()
+        .chain(&NUMBER_TEENS)
+        .chain(&NUMBER_TENS)
+        .map(|(piece, _)| fold_number(piece))
+        .collect();
+    let parts: Vec<bool> = words.iter().map(|word| number_part(dictionary, word, &pieces)).collect();
+    let mut index = 0;
+    while index < words.len() {
+        let mut end = index;
+        while end + 1 < words.len()
+            && end - index < 8
+            && analysis.next_is_adjacent(end)
+            && parts[end + 1]
+        {
+            end += 1;
+        }
+        let mut found = None;
+        if parts[index] {
+            for last in (index..=end).rev() {
+                let texts: Vec<&str> = (index..=last).map(|i| words[i].text.as_str()).collect();
+                let reading = if last > index {
+                    read_spelled(&texts)
+                } else {
+                    read_number(&fold_number(texts[0]))
+                };
+                let single_number = last == index
+                    && matches!(words[index].status, Status::Number | Status::NumberToFix);
+                if last > index || single_number {
+                    if let Some(reading) = reading {
+                        found = Some((last, reading));
+                        break;
+                    }
+                }
+            }
+        }
+        match found {
+            Some((last, reading)) => {
+                let mut spelling = reading.spelling;
+                fit_number_end(&mut spelling, next_text(last));
+                group(&mut out, index, last, "n", &group_digits(reading.value), &spelling);
+                index = last + 1;
+            }
+            None => index += 1,
+        }
+    }
+
+    // Noun phrases: a determiner, adjectives, a noun of one gender in the LOD.
+    for (index, word) in words.iter().enumerate() {
+        let determiner = analysis.lowercase(index);
+        if !PHRASE_DETERMINERS.contains(&determiner.as_str()) {
+            continue;
+        }
+        if word.clitic && determiner != "d'" {
+            continue;
+        }
+        // "wann s de" is "du"
+        if determiner == "de" && index > 0 && analysis.lowercase(index - 1).ends_with('s') {
+            continue;
+        }
+        let mut at = index;
+        let mut noun = None;
+        while at + 1 < words.len() && at - index <= 4 && (analysis.next_is_adjacent(at) || words[at].clitic) {
+            at += 1;
+            let next = &words[at];
+            if next.status != Status::Ok || next.clitic {
+                break;
+            }
+            let entries = dictionary.entry_indices(next.record);
+            if starts_upper(&next.text) {
+                noun = Some(at);
+                break;
+            }
+            if !entries.iter().any(|&i| dictionary.entries[i].part_of_speech == "ADJ") {
+                break;
+            }
+        }
+        let Some(noun_index) = noun else { continue };
+        let noun_word = &words[noun_index];
+        let entries: Vec<&Entry> = dictionary
+            .entry_indices(noun_word.record)
+            .iter()
+            .map(|&i| &dictionary.entries[i])
+            .filter(|entry| entry.part_of_speech == "SUBST")
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+        let singular: Vec<&str> = entries
+            .iter()
+            .filter(|entry| entry.lemma == noun_word.form)
+            .map(|entry| entry.gender)
+            .collect();
+        let plural = entries.iter().any(|entry| {
+            entry.lemma != noun_word.form
+                && entry.plural.split(", ").any(|plural| plural == noun_word.form)
+        });
+        let gender = match (singular.first(), plural) {
+            (Some(&gender), false)
+                if matches!(gender, "M" | "F" | "N") && singular.iter().all(|&g| g == gender) =>
+            {
+                gender
+            }
+            (None, true) => "P",
+            _ => continue,
+        };
+        group(&mut out, index, noun_index, "a", &noun_index.to_string(), gender);
+    }
+    out.push_str("],\"d\":[");
+
+    // Numbers in digits: the token, the value in digits, how it is written out, as a year too.
+    let mut first_number = true;
+    for (position, token) in tokens.iter().enumerate() {
+        if token.kind != TokenKind::Number {
+            continue;
+        }
+        let text: String = analysis.chars[token.start..token.end].iter().collect();
+        let Some(value) = digits_value(&text) else { continue };
+        // "den 1. Abrëll" is an ordinal: not written out here.
+        let after = &analysis.chars[token.end..];
+        let point = after.first() == Some(&'.') && after.get(1).is_some_and(|&c| is_space(c));
+        let after_index = words.partition_point(|word| word.start < token.end);
+        let before_word = words[..after_index].last().filter(|word| word.end <= token.start);
+        let after_article = before_word.is_some_and(|word| {
+            matches!(
+                word.text.to_lowercase().as_str(),
+                "den" | "de" | "d'" | "dem" | "am" | "um" | "vum" | "zum" | "bis" | "vu" | "vun"
+            )
+        });
+        if point && after_article {
+            continue;
+        }
+        let Some(mut spelling) = spell_number(value) else { continue };
+        let next = (!point && after.first().is_some_and(|&c| c == ' '))
+            .then(|| words.get(after_index).filter(|word| word.start == token.end + 1))
+            .flatten()
+            .map(|word| word.text.as_str());
+        fit_number_end(&mut spelling, next);
+        let mut year = spell_year(value).unwrap_or_default();
+        fit_number_end(&mut year, next);
+        if !std::mem::take(&mut first_number) {
+            out.push(',');
+        }
+        out.push('[');
+        push_number(&mut out, position);
+        for text in [group_digits(value).as_str(), spelling.as_str(), year.as_str()] {
+            out.push(',');
+            push_json_string(&mut out, text);
+        }
+        out.push(']');
+    }
+    out.push(']');
+    out
+}
+
 fn analyze_text(dictionary: &Dictionary, text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut utf16_offsets: Vec<usize> = Vec::with_capacity(chars.len() + 1);
@@ -4022,7 +4439,11 @@ fn analyze_text(dictionary: &Dictionary, text: &str) -> String {
 
     fit_fixes_to_n_rule(&analysis, &mut issues);
     issues.sort_by_key(|issue| utf16_offsets[words[issue.word_index].start]);
-    let json = write_json(&tokens, &words, &issues, dictionary, &utf16_offsets);
+    let mut json = write_json(&tokens, &words, &issues, dictionary, &utf16_offsets);
+    // the links go in before the closing brace
+    json.pop();
+    json.push_str(&links_json(&analysis, &tokens));
+    json.push('}');
     // SAFETY: rules 1 and 2 of the module state: no `last_word()` reference is alive during `analyze`.
     unsafe {
         LAST_WORDS = words;
