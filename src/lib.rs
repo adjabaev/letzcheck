@@ -93,6 +93,9 @@ struct Dictionary {
     attested: Set<StaticStr>,
     person_masks: Map<StaticStr, (u32, bool)>,
     conjugations: Map<u32, [StaticStr; 8]>,
+    /// Separable verbs by a form in two words, verb then particle ("béien of", "koum eran",
+    /// "béi of"): present, simple past, conditional, imperative. Entry indices.
+    split_verbs: Map<String, Vec<usize>>,
     nfd: Map<char, StaticStr>,
     determiners: HashMap<String, Determiner>,
     /// The spellchecker.lu Hunspell dictionary: words the LOD lacks but that are spelt right.
@@ -603,13 +606,40 @@ fn load_dictionary(text: StaticStr) -> Result<Dictionary, i32> {
     }
     let mut conjugations: Map<u32, [StaticStr; 8]> = Map::default();
     conjugations.reserve(conjugation_count);
+    let mut split_verbs: Map<String, Vec<usize>> = Map::default();
     for _ in 0..conjugation_count {
         let fields: Vec<StaticStr> = lines.next().ok_or(7)?.split('\t').collect();
-        if fields.len() != 9 {
+        // the tenth field, the other forms in two words, may be missing (older data)
+        if fields.len() != 9 && fields.len() != 10 {
             return Err(7);
         }
+        let entry: usize = fields[0].parse().map_err(|_| 7)?;
+        let others = fields
+            .get(9)
+            .map_or(&[][..], |field| std::slice::from_ref(field));
+        for cell in fields[3..9].iter().chain(others) {
+            for form in cell.split(['|', '/']) {
+                let form = form.trim();
+                let mut parts = form.split(' ');
+                let (Some(verb), Some(particle), None) = (parts.next(), parts.next(), parts.next())
+                else {
+                    continue;
+                };
+                // "bedanke mech": a reflexive verb, not a particle
+                if verb.is_empty()
+                    || !particle.chars().all(char::is_alphabetic)
+                    || matches!(particle, "mech" | "dech" | "sech" | "eis" | "iech")
+                {
+                    continue;
+                }
+                let list = split_verbs.entry(form.to_lowercase()).or_default();
+                if !list.contains(&entry) {
+                    list.push(entry);
+                }
+            }
+        }
         conjugations.insert(
-            fields[0].parse().map_err(|_| 7)?,
+            entry as u32,
             [
                 fields[1], fields[2], fields[3], fields[4], fields[5], fields[6], fields[7],
                 fields[8],
@@ -642,6 +672,7 @@ fn load_dictionary(text: StaticStr) -> Result<Dictionary, i32> {
         attested,
         person_masks,
         conjugations,
+        split_verbs,
         nfd,
         determiners: build_determiners(),
         speller,
@@ -1530,6 +1561,8 @@ struct Word {
     compound: Option<(String, FormRecord, String, FormRecord)>,
     /// A number written in words: its value and its right spelling.
     number: Option<NumberReading>,
+    /// The separable verb this word is half of ("béien" … "of": ofbéien), as an entry index.
+    separable: Option<usize>,
 }
 
 fn classify(dictionary: &Dictionary, chars: &[char], token: &Token, sentence_start: bool) -> Word {
@@ -1548,6 +1581,7 @@ fn classify(dictionary: &Dictionary, chars: &[char], token: &Token, sentence_sta
         corrections: Vec::new(),
         compound: None,
         number: None,
+        separable: None,
     };
     let resolve = |word: &mut Word, status: Status, form: String, record: Option<FormRecord>| {
         word.status = status;
@@ -4207,8 +4241,82 @@ const PHRASE_DETERMINERS: [&str; 53] = [
     "ärer", "dës", "dëse", "dësen", "dëst", "dësem", "dëser",
 ];
 
+/// Separable verbs split in the clause: a verb, then its particle at the end of the clause
+/// ("Béien da liicht no lénks of." → ofbéien). Only where the LOD conjugates the verb so: one of
+/// its forms in two words is this verb and this particle ("béien of", "koum eran", "béi of"), in
+/// the present, the simple past, the conditional or the imperative. [(verb, particle, entry)].
+fn separable_verbs(analysis: &Analysis) -> Vec<(usize, usize, usize)> {
+    let words = analysis.words;
+    let dictionary = analysis.dictionary;
+    // A clause ends at punctuation or a line break; quotes and brackets end it too.
+    let ends_clause = |index: usize| {
+        index + 1 == words.len()
+            || analysis
+                .gap_after(index)
+                .iter()
+                .any(|c| ".,;:!?…()[]\"«»“”\n".contains(*c))
+    };
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < words.len() {
+        let last = (start..words.len())
+            .find(|&at| ends_clause(at))
+            .unwrap_or(words.len() - 1);
+        let clause = start..last;
+        start = last + 1;
+        if clause.is_empty() || words[last].status != Status::Ok || words[last].clitic {
+            continue;
+        }
+        let particle = analysis.lowercase(last);
+        // Every word of the clause that makes a two-word form with the particle. The verb is the
+        // one that is only a verb ("Do béien ech of": not "do", which is also an adverb, though
+        // "do of!" is ofdinn), else the first.
+        let mut best: Option<((bool, usize), usize, usize)> = None;
+        for index in clause {
+            let word = &words[index];
+            if word.clitic || !matches!(word.status, Status::Ok | Status::Unknown) {
+                continue;
+            }
+            let form = analysis.lowercase(index);
+            // the n-rule may add or drop the verb's final n: "béie mer … of", "goungen … eraus"
+            let mut forms = vec![form.clone(), format!("{form}n")];
+            if let Some(short) = form.strip_suffix('n') {
+                forms.push(short.to_string());
+            }
+            let Some(entry) = forms.iter().find_map(|form| {
+                let list = dictionary.split_verbs.get(&format!("{form} {particle}"))?;
+                // the lowest-level entry first, as elsewhere: the commoner verb
+                list.iter()
+                    .copied()
+                    .min_by_key(|&i| match dictionary.entries[i].level {
+                        0 => u8::MAX,
+                        level => level,
+                    })
+            }) else {
+                continue;
+            };
+            let not_only_verb = dictionary
+                .entry_indices(word.record)
+                .iter()
+                .any(|&i| dictionary.entries[i].part_of_speech != "VRB");
+            let rank = (not_only_verb, index);
+            if best.is_none_or(|(best_rank, ..)| rank < best_rank) {
+                best = Some((rank, index, entry));
+            }
+        }
+        if let Some((_, verb, entry)) = best {
+            out.push((verb, last, entry));
+        }
+    }
+    out
+}
+
 /// The links of the text, as JSON: "g" (groups of words) and "d" (numbers in digits).
-fn links_json(analysis: &Analysis, tokens: &[Token]) -> String {
+fn links_json(
+    analysis: &Analysis,
+    tokens: &[Token],
+    separable: &[(usize, usize, usize)],
+) -> String {
     let words = analysis.words;
     let dictionary = analysis.dictionary;
     let mut out = String::from(",\"g\":[");
@@ -4340,6 +4448,18 @@ fn links_json(analysis: &Analysis, tokens: &[Token]) -> String {
         };
         group(&mut out, index, noun_index, "a", &noun_index.to_string(), gender);
     }
+
+    // Separable verbs: only the verb and its particle go together, not the words between.
+    for &(verb, particle, entry) in separable {
+        group(
+            &mut out,
+            verb,
+            particle,
+            "v",
+            dictionary.entries[entry].lemma,
+            "",
+        );
+    }
     out.push_str("],\"d\":[");
 
     // Numbers in digits: the token, the value in digits, how it is written out, as a year too.
@@ -4442,8 +4562,14 @@ fn analyze_text(dictionary: &Dictionary, text: &str) -> String {
     let mut json = write_json(&tokens, &words, &issues, dictionary, &utf16_offsets);
     // the links go in before the closing brace
     json.pop();
-    json.push_str(&links_json(&analysis, &tokens));
+    let separable = separable_verbs(&analysis);
+    json.push_str(&links_json(&analysis, &tokens, &separable));
     json.push('}');
+    let mut words = words;
+    for (verb, particle, entry) in separable {
+        words[verb].separable = Some(entry);
+        words[particle].separable = Some(entry);
+    }
     // SAFETY: rules 1 and 2 of the module state: no `last_word()` reference is alive during `analyze`.
     unsafe {
         LAST_WORDS = words;
@@ -4579,8 +4705,13 @@ fn describe_word(dictionary: &Dictionary, word: &Word) -> String {
     };
     let mut seen: Vec<usize> = Vec::new();
     let mut out = String::from("[");
-    for rec in records {
-        for i in dictionary.entry_indices(rec) {
+    // The separable verb the word is half of comes first ("béien" … "of": ofbéien).
+    let linked = word.separable.map(|entry| vec![entry]);
+    let lists = linked
+        .into_iter()
+        .chain(records.into_iter().map(|rec| dictionary.entry_indices(rec)));
+    for list in lists {
+        for i in list {
             if seen.contains(&i) {
                 continue;
             }
