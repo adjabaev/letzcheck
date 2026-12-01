@@ -1916,8 +1916,11 @@ const UNITS: [&str; 30] = [
 const SUBJECT_PRONOUNS: [&str; 14] = [
     "ech", "du", "de", "hien", "hatt", "si", "se", "et", "mir", "mer", "dir", "der", "en", "s",
 ];
-const ABBREVIATIONS: [&str; 14] = [
+/// Abbreviations written with a full stop, from ZLS 8.5.1 ("ca., d. h., Jh., wgl., z. B., allg.,
+/// Dr., evtl., Nr., Tel., asw., etc.") and in common use.
+const ABBREVIATIONS: [&str; 20] = [
     "asw", "bzw", "etc", "ca", "resp", "vgl", "nr", "dr", "hr", "fr", "st", "z", "u", "mme",
+    "allg", "evtl", "tel", "jh", "wgl", "s",
 ];
 
 // ---------- analysis ----------
@@ -2195,6 +2198,18 @@ fn check_spelling(analysis: &Analysis, index: usize, issues: &mut Vec<Issue>) {
     let mut add = |severity, category, rule, params, fixes| {
         issues.push(Issue::new(index, severity, category, rule, params, fixes))
     };
+    // An abbreviation with its full stop ("wgl.", "Dr.", "Nr.", ZLS 8.5.1) is spelt as it is: from
+    // the list, or a LOD headword written with the stop.
+    let lower = analysis.lowercase(index);
+    if analysis.gap_after(index).first() == Some(&'.')
+        && (ABBREVIATIONS.contains(&lower.as_str())
+            || analysis
+                .dictionary
+                .lookup_any_case(&format!("{text}."))
+                .is_some())
+    {
+        return;
+    }
     match word.status {
         Status::Ok | Status::Speller | Status::Number => {}
         Status::NumberToFix => {
