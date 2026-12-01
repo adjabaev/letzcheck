@@ -1924,7 +1924,7 @@ const ABBREVIATIONS: [&str; 14] = [
 /// Where a word stands in its sentence.
 #[derive(Clone, Copy)]
 struct SentenceStart {
-    /// Start of the text, or after . ! ? … : or a line break. Capitals are expected here, so a
+    /// Start of the text, or after . ! ? … : a dash or a line break. Capitals are expected here, so a
     /// capitalised common word is read as that word ("Den" is the article, not "Den Haag").
     loose: bool,
     /// Start of the text, or after a single . ! ? (not after … : "..." or a line break). Only here
@@ -2102,6 +2102,12 @@ fn classify_words(
             TokenKind::Punctuation => {
                 let c = chars[token.start];
                 if matches!(c, '.' | '!' | '?' | '\u{2026}' | ':') {
+                    loose = true;
+                }
+                // A dash between spaces may open a new unit ("E gudde Moien - Wëllkomm am
+                // Dezember"): a capital is fine there, a small letter too (ZLS 10.3.5).
+                let spaced = token.start > 0 && chars[token.start - 1].is_whitespace();
+                if matches!(c, '\u{2013}' | '\u{2014}') || (c == '-' && spaced) {
                     loose = true;
                 }
                 if matches!(c, '.' | '!' | '?') {
