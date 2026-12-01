@@ -1205,6 +1205,76 @@ fn lowercase_char(c: char) -> String {
     c.to_lowercase().collect()
 }
 
+/// What a link's characters become for the checks (U+FFFC, the object replacement character).
+const LINK_MARK: char = '\u{FFFC}';
+
+/// Top-level domains that make a bare "name.tld" a link ("lod.lu", "arby.be").
+const LINK_TLDS: [&str; 24] = [
+    "lu", "com", "org", "net", "de", "fr", "be", "eu", "ch", "at", "nl", "uk", "pt", "it", "es",
+    "io", "info", "gov", "edu", "app", "dev", "int", "public", "online",
+];
+
+/// End of a link starting at `i`: a URL (https://…, www.…, lod.lu/…) or an e-mail address. The
+/// whole link is one token the checks leave alone; a full stop or comma after it stays outside.
+fn link_end(chars: &[char], i: usize) -> Option<usize> {
+    if i > 0 && (chars[i - 1].is_alphanumeric() || matches!(chars[i - 1], '@' | '/' | '.')) {
+        return None;
+    }
+    let length = chars.len();
+    let mut end = i;
+    while end < length && !chars[end].is_whitespace() && !matches!(chars[end], '<' | '>' | '"' | '«' | '»' | '“' | '”') {
+        end += 1;
+    }
+    let raw: String = chars[i..end].iter().collect();
+    let lower = raw.to_lowercase();
+    let host_ok = |host: &str| {
+        let labels: Vec<&str> = host.split('.').collect();
+        labels.len() >= 2
+            && labels.iter().all(|label| {
+                !label.is_empty() && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+            })
+    };
+    let is_link = if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.") {
+        true
+    } else if let Some((local, domain)) = raw.split_once('@') {
+        !local.is_empty()
+            && local.chars().all(|c| c.is_alphanumeric() || "._%+-".contains(c))
+            && host_ok(domain.trim_end_matches(['.', ',', ';', ':', '!', '?', ')']))
+    } else {
+        // a bare domain: "lod.lu", "lod.lu/artikel/…"
+        let host = lower
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')']);
+        host_ok(host)
+            && host.split('.').next().is_some_and(|first| first.chars().count() >= 2)
+            && LINK_TLDS.contains(&host.rsplit('.').next().unwrap_or(""))
+    };
+    if !is_link {
+        return None;
+    }
+    // Punctuation that ends the sentence, not the link; a closing bracket only without its opening
+    // one. A full stop before a small letter belongs to the link ("…?lemma=wgl. a").
+    let lower_next = chars[end..]
+        .iter()
+        .find(|c| !c.is_whitespace())
+        .is_some_and(|c| c.is_lowercase());
+    while end > i {
+        let c = chars[end - 1];
+        if c == '.' && lower_next {
+            break;
+        }
+        let opened = chars[i..end].contains(&'(');
+        if matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '’') || (c == ')' && !opened) {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    (end > i).then_some(end)
+}
+
 fn tokenize(dictionary: &Dictionary, chars: &[char]) -> Vec<Token> {
     let length = chars.len();
     let mut out = Vec::new();
@@ -1212,6 +1282,17 @@ fn tokenize(dictionary: &Dictionary, chars: &[char]) -> Vec<Token> {
     while i < length {
         let c = chars[i];
         let mut j = i;
+        if c.is_alphanumeric() {
+            if let Some(end) = link_end(chars, i) {
+                out.push(Token {
+                    start: i,
+                    end,
+                    kind: TokenKind::Punctuation,
+                });
+                i = end;
+                continue;
+            }
+        }
         let word = if is_letter(c) {
             // [L]+(?:['’\-][L]+)*['’]?
             while j < length && is_letter(chars[j]) {
@@ -5264,6 +5345,14 @@ fn analyze_text(dictionary: &Dictionary, text: &str) -> String {
     utf16_offsets.push(offset);
 
     let tokens = tokenize(dictionary, &chars);
+    // A link is one token the checks leave alone: its letters, dots and colons become a neutral
+    // mark, so no rule reads them as words, a sentence end or a clause end. Offsets do not move.
+    let mut chars = chars;
+    for token in &tokens {
+        if token.kind == TokenKind::Punctuation && token.end - token.start > 1 {
+            chars[token.start..token.end].fill(LINK_MARK);
+        }
+    }
     let (words, starts) = classify_words(dictionary, &chars, &tokens);
     let analysis = Analysis {
         dictionary,
