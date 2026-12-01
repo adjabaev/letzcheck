@@ -2285,11 +2285,16 @@ fn check_spelling(analysis: &Analysis, index: usize, issues: &mut Vec<Issue>) {
         issues.push(Issue::new(index, severity, category, rule, params, fixes))
     };
     // A single letter ("No a, b an c kënnt d.", ZLS 8.4) and an abbreviation with its full stop
-    // ("z. B.", "Dr.", "Nr.", ZLS 8.5.1) are spelt as they are.
+    // ("z. B.", "Dr.", "Nr.", ZLS 8.5.1) are spelt as they are, from the list or a LOD headword
+    // written with the stop ("wgl.", "cf.").
     let lower = analysis.lowercase(index);
     if text.chars().count() == 1 && !starts_upper(text)
         || analysis.gap_after(index).first() == Some(&'.')
-            && ABBREVIATIONS.contains(&lower.as_str())
+            && (ABBREVIATIONS.contains(&lower.as_str())
+                || analysis
+                    .dictionary
+                    .lookup_any_case(&format!("{text}."))
+                    .is_some())
     {
         return;
     }
