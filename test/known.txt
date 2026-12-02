@@ -2,3 +2,4 @@
 + Ech drénks Gin am léifste mat Orangëjus. => Ech drénken Gin am léifste mat Orangëjus.
 + Dat ass dat Neit Theaterstéck. => Dat ass dat neit Theaterstéck.
 + Hien ass am Beschten doheem. => Hien ass am beschten doheem.
++ Dat einfachst ass, wa mir hie gewäerde loossen. => Dat Einfachst ass, wa mir hie gewäerde loossen.

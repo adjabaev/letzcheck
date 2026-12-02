@@ -3025,6 +3025,33 @@ fn used_as_noun(analysis: &Analysis, index: usize) -> bool {
     // "d'Braut", not the verb form "baut" as a noun.
     let dictionary = analysis.dictionary;
     let form = words[index].form.as_str();
+    let joined = index > 0 && (is_blank(analysis.gap_after(index - 1)) || words[index - 1].clitic);
+    // ZLS 8.1.3: an adjective without an ending is a noun too, where the noun phrase ends on it
+    // after a determiner, an inflected adjective or "méi": "dat Lescht, wat …", "zu gudder
+    // Lescht", "déi méi Schéin". Not alone, nor after a preposition ("vun no a vu wäit"), and not
+    // one typing slip away from a noun ("Séier" for "Stéier").
+    // a ZLS phrase, or a comparative after its determiner: no doubt left
+    let certain = joined && {
+        let before = analysis.lowercase(index - 1);
+        let lower = lowercase_first(form);
+        before == "dat" && lower == "lescht"
+            || NOUN_PHRASES.contains(&(before.as_str(), lower.as_str()))
+            || matches!(before.as_str(), "méi" | "manner")
+                && index >= 2
+                && NOUN_MAKERS.contains(&analysis.lowercase(index - 2).as_str())
+    };
+    let bare_noun = || {
+        if !joined || index + 1 < words.len() && analysis.next_is_adjacent(index) && starts_upper(&words[index + 1].text) {
+            return false;
+        }
+        if certain {
+            return true;
+        }
+        let before = analysis.lowercase(index - 1);
+        let context = NOUN_MAKERS.contains(&before.as_str())
+            || (!NOUN_PREPOSITIONS.contains(&before.as_str()) && noun_phrase_word(analysis, index - 1));
+        context && !near_a_noun(dictionary, &words[index].normalized)
+    };
     let nominal = dictionary
         .entry_indices(words[index].record)
         .iter()
@@ -3033,7 +3060,7 @@ fn used_as_noun(analysis: &Analysis, index: usize) -> bool {
             match entry.part_of_speech {
                 // an adjective used as a noun takes an ending ("Alen", "Eelsten"; "Séier" alone is
                 // more likely a typo of "Stéier")
-                "ADJ" => entry.lemma != form,
+                "ADJ" => entry.lemma != form || bare_noun(),
                 "NB" => true,
                 "VRB" => {
                     entry.lemma == form
@@ -3046,10 +3073,19 @@ fn used_as_noun(analysis: &Analysis, index: usize) -> bool {
     if !nominal {
         return false;
     }
-    let joined = index > 0 && (is_blank(analysis.gap_after(index - 1)) || words[index - 1].clitic);
+    if certain {
+        return true;
+    }
     // After a determiner the noun reading is clear. After a preposition or an adjective it is
     // weaker: a LOD noun one typing slip away wins ("Kache" for "Knache", "Aler" for "Alter").
     if joined && NOUN_MAKERS.contains(&analysis.lowercase(index - 1).as_str()) {
+        return true;
+    }
+    if joined
+        && matches!(analysis.lowercase(index - 1).as_str(), "méi" | "manner")
+        && index >= 2
+        && NOUN_MAKERS.contains(&analysis.lowercase(index - 2).as_str())
+    {
         return true;
     }
     if joined
@@ -3061,6 +3097,61 @@ fn used_as_noun(analysis: &Analysis, index: usize) -> bool {
     analysis.next_is_adjacent(index)
         && starts_upper(&words[index + 1].text)
         && analysis.only_part_of_speech(&words[index + 1], "SUBST")
+}
+
+/// ZLS 8.1.3: fixed phrases where an adjective is a noun, as (word before, the adjective).
+const NOUN_PHRASES: [(&str, &str); 16] = [
+    ("am", "allgemengen"), ("am", "weesentlechen"), ("am", "gudden"), ("am", "gudde"),
+    ("bei", "wäitem"), ("vu", "wäitem"), ("vun", "wäitem"), ("ouni", "weideres"),
+    ("op", "weideres"), ("vu", "klengem"), ("zanter", "laangem"), ("zënter", "laangem"),
+    ("zanter", "kuerzem"), ("zënter", "kuerzem"), ("vun", "noem"), ("gudder", "lescht"),
+];
+
+/// An adjective used as a noun but written in lower case, where the context leaves no doubt:
+/// the fixed phrases of ZLS 8.1.3 ("am Allgemengen", "bei Wäitem", "zu gudder Lescht"). A
+/// superlative after "dat" is left alone: the LOD writes "ass dat bescht", "méi kuerz ewéi dat
+/// rietst" (the noun left out) in lower case.
+fn check_nominal_adjective(analysis: &Analysis, index: usize, issues: &mut Vec<Issue>) {
+    let words = analysis.words;
+    let word = &words[index];
+    let dictionary = analysis.dictionary;
+    let first = word.text.chars().next().unwrap_or(' ');
+    if index == 0
+        || !first.is_lowercase()
+        || word.clitic
+        || !is_blank(analysis.gap_after(index - 1))
+        || issues.iter().any(|issue| issue.word_index == index)
+    {
+        return;
+    }
+    let lower = analysis.lowercase(index);
+    let before = analysis.lowercase(index - 1);
+    let adjective_entries: Vec<usize> = dictionary
+        .entry_indices(word.record)
+        .into_iter()
+        .filter(|&i| dictionary.entries[i].part_of_speech == "ADJ")
+        .collect();
+    let fixed_phrase = NOUN_PHRASES.contains(&(before.as_str(), lower.as_str()))
+        && (before != "gudder" || index >= 2 && analysis.lowercase(index - 2) == "zu");
+    if !(fixed_phrase && (!adjective_entries.is_empty() || word.record.is_none())) {
+        return;
+    }
+    // the phrase ends on the adjective: "am Gudde reegelen", not "am gudde Wäin"
+    if fixed_phrase
+        && analysis.next_is_adjacent(index)
+        && starts_upper(&words[index + 1].text)
+    {
+        return;
+    }
+    let fixed = uppercase_first(&word.text);
+    issues.push(Issue::new(
+        index,
+        Severity::Warning,
+        category::CAPITAL,
+        "capital_missing",
+        glossed(dictionary, &[("noun", &fixed)], word.record),
+        vec![fixed.clone()],
+    ));
 }
 
 /// The n-rule (Eifeler Regel): a final n stays before a vowel and n d t z h, and at the end of a
@@ -5381,6 +5472,7 @@ fn analyze_text(dictionary: &Dictionary, text: &str) -> String {
         check_number_word(&analysis, index, &mut issues);
         check_ze_infinitive(&analysis, index, &mut issues);
         check_repeated_word(&analysis, index, &mut issues);
+        check_nominal_adjective(&analysis, index, &mut issues);
         check_capital_start(&analysis, index, &mut issues);
         check_space_after_apostrophe(&analysis, index, &mut issues);
     }
