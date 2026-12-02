@@ -66,3 +66,7 @@ Ech hunn e grouss Haus. => Ech hunn e grousst Haus.
 Ech hu mir en nei Auto geleescht. => Ech hu mir en neien Auto geleescht.
 Ech wunnen an engem kleng Duerf. => Ech wunnen an engem klengen Duerf.
 Ech hunn e klenge Glas. => Ech hunn e klengt Glas.
+Mir maachen da mol eppes sënnvolles a kreatives. => Mir maachen da mol eppes Sënnvolles a Kreatives.
+Am allgemengen ass et gutt. => Am Allgemengen ass et gutt.
+Dat ass bei wäitem net genuch. => Dat ass bei Wäitem net genuch.
+Mir hunn eis zanter laangem net gesinn. => Mir hunn eis zanter Laangem net gesinn.
